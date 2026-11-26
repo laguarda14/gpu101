@@ -1,18 +1,25 @@
 """
-Minimal matmul for profiling the effect of the thread mapping.
 
-Launches ONE kernel ONE time (after a warm-up launch that triggers the JIT compilation), 
-so the Nsight Compute report contains only what we want to look at.
+   Minimal matmul for profiling the effect of the thread mapping and tiling
+    
+   Description:
+      Launches one kernel one time (after a warm-up launch that triggers the JIT compilation),     
+      so the Nsight Compute report contains only what we want to look at.
 
-Usage:
-    python matmul_ncu.py good # col, row = cuda.grid(2)
-    python matmul_ncu.py bad  # row, col = cuda.grid(2)
+   Usage:
+      python matmul_ncu.py good # col, row = cuda.grid(2)
+      python matmul_ncu.py bad  # row, col = cuda.grid(2)
 
-Profile with:
-    ncu --kernel-name regex:matmul --launch-skip 1 --launch-count 1 \
-        --metrics <metrics> python matmul_ncu.py good
+   Profile with (see also profile_matmul_ncu.sh):
+      ncu --kernel-name regex:matmul --launch-skip 1 --launch-count 1 \
+          --metrics <metrics> python matmul_ncu.py good 32
 
-Author: Luis Laguarda
+      good   mapping strategy (bad, good, or tiled)
+      32     block size in y direction
+
+   Author:
+      Luis Laguarda
+
 """
 import statistics
 import sys
@@ -64,11 +71,11 @@ def matmul_tiled(A, B, C):
       sh_B[ty, tx] = (B[k_B, col]
                      if k_B < B.shape[0] and col < B.shape[1]
                      else float32(0.0))
-      cuda.syncthreads()                           # tiles complete
+      cuda.syncthreads()                           # tiles loaded
 
       for k in range(T):
          acc += sh_A[ty, k] * sh_B[k, tx]
-      cuda.syncthreads()                           # done with tiles
+      cuda.syncthreads()                           # tiles used
 
    if row < C.shape[0] and col < C.shape[1]:
       C[row, col] = acc
@@ -87,11 +94,11 @@ def main():
    blocks = ((N + threads[0] - 1) // threads[0],
              (N + threads[1] - 1) // threads[1])
 
-   # JIT compile + clock ramp-up
+   # jit compile + clock ramp-up
    for _ in range(WARMUP):              
       kernel[blocks, threads](A, B, C)
 
-   # timing with CUDA events
+   # timing with cuda events
    start, end = cuda.event(), cuda.event()
    times = []
    for _ in range(REPEATS):
@@ -99,7 +106,7 @@ def main():
       kernel[blocks, threads](A, B, C)
       end.record()
       end.synchronize()
-      times.append(cuda.event_elapsed_time(start, end))   # ms
+      times.append(cuda.event_elapsed_time(start, end)) # important: ms!
 
    ms = statistics.median(times)
    tflops = 2 * N**3 / (ms * 1e-3) / 1e12
@@ -107,7 +114,7 @@ def main():
          f" min {min(times):.3f}, max {max(times):.3f}),"
          f" {tflops:.2f} TFLOP/s")
    
-   #correctness check against NumPy
+   # correctness check against NumPy
    ref = A.copy_to_host() @ B.copy_to_host()
    assert np.allclose(C.copy_to_host(), ref, rtol=1e-3, atol=1e-3)
 
